@@ -15,3 +15,6 @@ all:
       ansible_host: <NIDAVELLIR_IP>
       ansible_user: root
       ansible_ssh_common_args: '-J root@<JUMP_HOST_IP>'
+    vanaheim:
+      ansible_host: <VANAHEIM_IP>
+      ansible_user: root

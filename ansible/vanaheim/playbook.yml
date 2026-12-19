@@ -1,0 +1,214 @@
+---
+- name: Set up Vanaheim — central syslog with Loki + Grafana
+  hosts: vanaheim
+  # Connects as root (Debian LXC template ships without sudo) — no become needed.
+  become: false
+  gather_facts: true
+  # Run queued restarts even if a later task fails, so a config change is never left un-applied.
+  force_handlers: true
+  vars:
+    syslog_archive_dir: /var/log/remote
+    syslog_archive_retention_days: 30
+    loki_retention_hours: 2160
+    alloy_syslog_listen: "127.0.0.1:1514"
+    grafana_tls_dir: /etc/grafana/tls
+    # Map of source IP → display name, used as the `host` label instead of the (spoofable,
+    # often blank) hostname inside the message. Real IPs live in the vault file.
+    syslog_sources: "{{ vault_syslog_sources }}"
+  vars_files:
+    - "../vault-vanaheim.yml"
+
+  tasks:
+    # --- Prerequisites ---
+    - name: Install prerequisites
+      apt:
+        name:
+          - ca-certificates
+          - curl
+          - gpg
+          - rsyslog
+          - logrotate
+          - openssl
+          - python3-debian   # required by deb822_repository
+        state: present
+        update_cache: true
+
+    # --- Grafana apt repository (grafana, loki, alloy) ---
+    - name: Create apt keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Add Grafana apt repository
+      deb822_repository:
+        name: grafana
+        types: deb
+        uris: https://apt.grafana.com
+        suites: stable
+        components: main
+        signed_by: https://apt.grafana.com/gpg.key
+        state: present
+
+    - name: Install Loki, Alloy and Grafana
+      apt:
+        name:
+          - loki
+          - alloy
+          - grafana
+        state: present
+        update_cache: true
+
+    # --- rsyslog: UDP receiver → per-host archive + RFC5424 forward to Alloy ---
+    - name: Create syslog archive directory
+      file:
+        path: "{{ syslog_archive_dir }}"
+        state: directory
+        owner: root
+        group: adm
+        mode: "0750"
+
+    - name: Deploy rsyslog remote receiver config
+      template:
+        src: rsyslog-remote.conf.j2
+        dest: /etc/rsyslog.d/10-remote.conf
+        mode: "0644"
+        validate: rsyslogd -N1 -f %s
+      notify: Restart rsyslog
+
+    - name: Deploy logrotate config for syslog archive
+      template:
+        src: logrotate-remote.j2
+        dest: /etc/logrotate.d/remote-syslog
+        mode: "0644"
+
+    # --- Loki ---
+    - name: Create Loki data directory
+      file:
+        path: /var/lib/loki
+        state: directory
+        # The loki package creates its user in nogroup, without a loki group.
+        owner: loki
+        group: root
+        mode: "0750"
+
+    - name: Deploy Loki config
+      template:
+        src: loki-config.yml.j2
+        dest: /etc/loki/config.yml
+        owner: root
+        group: root
+        mode: "0644"   # no secrets — loopback-only listener, no auth material
+      notify: Restart Loki
+
+    # --- Alloy ---
+    - name: Deploy Alloy config
+      template:
+        src: config.alloy.j2
+        dest: /etc/alloy/config.alloy
+        owner: root
+        group: alloy
+        mode: "0640"
+      notify: Restart Alloy
+
+    # --- Grafana ---
+    - name: Create Grafana TLS directory
+      file:
+        path: "{{ grafana_tls_dir }}"
+        state: directory
+        owner: root
+        group: grafana
+        mode: "0750"
+
+    - name: Generate self-signed Grafana TLS certificate
+      command: >
+        openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes
+        -keyout {{ grafana_tls_dir }}/grafana.key
+        -out {{ grafana_tls_dir }}/grafana.crt
+        -subj "/CN=vanaheim"
+        -addext "subjectAltName=DNS:vanaheim,IP:{{ ansible_host }}"
+      args:
+        creates: "{{ grafana_tls_dir }}/grafana.crt"
+      notify: Restart Grafana
+
+    - name: Restrict Grafana TLS key permissions
+      file:
+        path: "{{ grafana_tls_dir }}/grafana.key"
+        owner: root
+        group: grafana
+        mode: "0640"
+
+    - name: Deploy Grafana server config overrides
+      template:
+        src: grafana-overrides.ini.j2
+        dest: /etc/grafana/grafana.ini
+        owner: root
+        group: grafana
+        mode: "0640"
+      notify: Restart Grafana
+
+    - name: Provision Loki datasource
+      template:
+        src: grafana-datasource-loki.yml.j2
+        dest: /etc/grafana/provisioning/datasources/loki.yml
+        owner: root
+        group: grafana
+        mode: "0640"
+      notify: Restart Grafana
+
+    - name: Enable and start services
+      systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - loki
+        - alloy
+        - grafana-server
+        - rsyslog
+
+    - name: Flush handlers before setting the admin password
+      meta: flush_handlers
+
+    - name: Wait for Grafana to come up
+      uri:
+        url: "https://127.0.0.1:3000/api/health"
+        validate_certs: false
+      register: grafana_health
+      until: grafana_health.status == 200
+      retries: 20
+      delay: 3
+
+    - name: Set Grafana admin password from vault
+      command: >
+        runuser -u grafana --
+        grafana cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini
+        admin reset-admin-password --password-from-stdin
+      args:
+        # The grafana user must be able to stat its working directory (Ansible's default is root's home).
+        chdir: /usr/share/grafana
+        stdin: "{{ vault_grafana_admin_password }}"
+      changed_when: false
+      no_log: true
+
+  handlers:
+    - name: Restart rsyslog
+      systemd:
+        name: rsyslog
+        state: restarted
+
+    - name: Restart Loki
+      systemd:
+        name: loki
+        state: restarted
+
+    - name: Restart Alloy
+      systemd:
+        name: alloy
+        state: restarted
+
+    - name: Restart Grafana
+      systemd:
+        name: grafana-server
+        state: restarted

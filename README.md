@@ -24,6 +24,7 @@ The world tree. Each realm is an isolated VM or LXC with its own IaC.
 | **Muspelheim** | VM | AI inference — GPU passthrough, Ollama, Open WebUI |
 | **Midgard** | VM | K3s cluster — portfolio service deployments |
 | **Nidavellir** | LXC | Kafka + PostgreSQL |
+| **Vanaheim** | LXC | Observability — central syslog (rsyslog → Alloy → Loki) + Grafana |
 | **Helheim** | — | ZFS bulk storage pool |
 
 ## IaC layout
@@ -32,6 +33,7 @@ The world tree. Each realm is an isolated VM or LXC with its own IaC.
 terraform/          per-realm Terraform configs
 ansible/            per-realm Ansible playbooks and templates
 k8s/                Helm values and ArgoCD Application resources (Midgard)
+docs/adr/           architecture decision records
 ```
 
 ## Secrets management
@@ -45,4 +47,4 @@ sops terraform/<realm>/secrets.enc.yaml
 
 ## Tech stack
 
-Proxmox VE · Terraform · Ansible · K3s · ArgoCD · Helm · SOPS + age · Ollama · Docker · Ubuntu 24.04 · OPNsense · Kafka · PostgreSQL
+Proxmox VE · Terraform · Ansible · K3s · ArgoCD · Helm · SOPS + age · Ollama · Docker · Ubuntu 24.04 · Debian 13 · OPNsense · Kafka · PostgreSQL · Grafana · Loki · Alloy · rsyslog
