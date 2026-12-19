@@ -1,0 +1,33 @@
+# Managed by Ansible — only overrides; everything else comes from /usr/share/grafana/conf/defaults.ini.
+# Explicit paths so the `grafana cli` admin commands (run outside systemd, which passes these as
+# cfg:default.paths.* flags) operate on the same database as the server.
+[paths]
+data = /var/lib/grafana
+logs = /var/log/grafana
+plugins = /var/lib/grafana/plugins
+provisioning = /etc/grafana/provisioning
+
+[server]
+protocol = https
+http_addr = 0.0.0.0
+http_port = 3000
+cert_file = {{ grafana_tls_dir }}/grafana.crt
+cert_key = {{ grafana_tls_dir }}/grafana.key
+
+[security]
+cookie_secure = true
+disable_gravatar = true
+
+[users]
+allow_sign_up = false
+
+[auth.anonymous]
+enabled = false
+
+[analytics]
+reporting_enabled = false
+check_for_updates = false
+check_for_plugin_updates = false
+
+[news]
+news_feed_enabled = false

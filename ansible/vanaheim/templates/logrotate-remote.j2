@@ -1,0 +1,14 @@
+# Managed by Ansible — plain-text archive of remote syslog, kept alongside Loki as a fallback.
+{{ syslog_archive_dir }}/*/syslog.log {
+    daily
+    rotate {{ syslog_archive_retention_days }}
+    dateext
+    compress
+    delaycompress
+    missingok
+    notifempty
+    sharedscripts
+    postrotate
+        /usr/lib/rsyslog/rsyslog-rotate
+    endscript
+}

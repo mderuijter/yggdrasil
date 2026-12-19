@@ -1,0 +1,20 @@
+# Non-sensitive config — copy to terraform.tfvars and fill in your values.
+# Secrets (proxmox_api_token, ssh_public_key) live in secrets.enc.yaml (gitignored).
+# Create with: sops terraform/vanaheim/secrets.enc.yaml
+proxmox_endpoint = "https://<PROXMOX_IP>:8006"
+proxmox_node     = "yggdrasil"
+datastore_id     = "local-zfs"
+
+vm_id      = 0    # Proxmox container ID
+vm_ip_cidr = "192.168.x.x/24"
+vm_gateway = "192.168.x.1"
+
+# /32 of the device allowed to send syslog — the ISP router. Never commit the real IP.
+syslog_source_ip = "<ROUTER_IP>/32"
+
+# Proxmox standard LXC template — check http://download.proxmox.com/images/system/ for latest version
+lxc_template_url = "http://download.proxmox.com/images/system/debian-13-standard_13.6-1_amd64.tar.zst"
+
+cpu_cores    = 2
+memory_mb    = 2048
+disk_size_gb = 32

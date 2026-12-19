@@ -1,0 +1,67 @@
+# Managed by Ansible — remote syslog receiver.
+# Network devices send classic (RFC3164) syslog over UDP 514. Each message is archived as
+# plain text per source and re-emitted as RFC5424 over TCP to Alloy, which ships it to Loki.
+# The `host` field is derived from the source IP, never from the message itself.
+
+module(load="imudp")
+
+template(name="RemoteArchive" type="string"
+         string="{{ syslog_archive_dir }}/%$.host%/syslog.log")
+
+# Timestamps are the time Vanaheim received the message, not the one in it: RFC3164 senders
+# (the ISP router included) stamp local time with no zone, which would be read as UTC and
+# shift every line by the UTC offset. Sources are NTP-synced, so receipt time is accurate.
+template(name="RemoteArchiveLine" type="string"
+         string="%timegenerated:::date-rfc3339% %HOSTNAME% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")
+
+template(name="ToAlloy" type="string"
+         string="<%$.pri%>1 %timegenerated:::date-rfc3339% %$.host% %$.app% %PROCID% %MSGID% %STRUCTURED-DATA% %$.msg%")
+
+{% set syslog_facilities = {'kern': 0, 'user': 1, 'mail': 2, 'daemon': 3, 'auth': 4, 'syslog': 5,
+                            'lpr': 6, 'news': 7, 'uucp': 8, 'cron': 9, 'authpriv': 10, 'ftp': 11,
+                            'local0': 16, 'local1': 17, 'local2': 18, 'local3': 19,
+                            'local4': 20, 'local5': 21, 'local6': 22, 'local7': 23} %}
+{% set syslog_severities = {'emerg': 0, 'panic': 0, 'alert': 1, 'crit': 2, 'err': 3, 'error': 3,
+                            'warning': 4, 'warn': 4, 'notice': 5, 'info': 6, 'debug': 7} %}
+ruleset(name="remote") {
+    set $.host = $fromhost-ip;
+    # Some devices (e.g. consumer ISP routers) send a constant PRI and put the real
+    # "facility.severity" where the RFC3164 HOSTNAME belongs. Rebuild the PRI from that text;
+    # anything that doesn't map cleanly keeps its original PRI.
+    set $.pri = $pri;
+    if re_match($hostname, "^[a-z0-9]+\\.[a-z]+\$") then {
+        set $.fac = field($hostname, 46, 1);
+        set $.sev = field($hostname, 46, 2);
+{% for name, num in syslog_facilities.items() %}
+        if $.fac == "{{ name }}" then { set $.facnum = {{ num }}; set $.facok = "y"; }
+{% endfor %}
+{% for name, num in syslog_severities.items() %}
+        if $.sev == "{{ name }}" then { set $.sevnum = {{ num }}; set $.sevok = "y"; }
+{% endfor %}
+        # Flags rather than `!= ""`: kern=0 / emerg=0 would compare equal to an empty string.
+        if $.facok == "y" and $.sevok == "y" then {
+            set $.pri = $.facnum * 8 + $.sevnum;
+        }
+    }
+    # RFC5424 needs a NILVALUE for an empty APP-NAME; RFC3164 bodies carry a leading space.
+    set $.app = $app-name;
+    if $.app == "" then {
+        set $.app = "-";
+    }
+    set $.msg = ltrim($msg);
+{% for ip, name in syslog_sources.items() %}
+    if $fromhost-ip == "{{ ip }}" then {
+        set $.host = "{{ name }}";
+    }
+{% endfor %}
+
+    action(type="omfile" dynaFile="RemoteArchive" template="RemoteArchiveLine"
+           dirCreateMode="0750" fileCreateMode="0640" dirGroup="adm" fileGroup="adm")
+
+    action(type="omfwd" target="127.0.0.1" port="{{ alloy_syslog_listen.split(':')[1] }}"
+           protocol="tcp" TCP_Framing="octet-counted" template="ToAlloy"
+           queue.type="LinkedList" queue.size="10000" queue.filename="alloy-fwd"
+           queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+}
+
+input(type="imudp" port="514" ruleset="remote")
